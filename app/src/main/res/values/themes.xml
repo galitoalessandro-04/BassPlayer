@@ -1,7 +1,8 @@
 <resources>
-    <style name="Theme.BassPlayer" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#0E0B16</item>
-        <item name="android:navigationBarColor">#16121F</item>
-        <item name="android:windowBackground">#0E0B16</item>
+    <style name="Theme.BassPlayer" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#F6F4EF</item>
+        <item name="android:navigationBarColor">#F6F4EF</item>
+        <item name="android:windowBackground">#F6F4EF</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

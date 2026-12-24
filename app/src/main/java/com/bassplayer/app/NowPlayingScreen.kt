@@ -78,32 +78,13 @@ fun NowPlayingScreen(song: Song?, onClose: () -> Unit) {
     var showQueue by remember { mutableStateOf(false) }
     var drag by remember { mutableStateOf<Float?>(null) }
 
-    val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { ok ->
-        if (ok) {
-            bass.turn(true)
-        } else {
-            bass.reportError("Sin el permiso de micrófono no se puede analizar el bajo. La app no graba nada: solo lee el audio que ella misma reproduce.")
-        }
-    }
-
     fun toggleBass(on: Boolean) {
-        if (!on) {
-            bass.turn(false)
-        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED
-        ) {
-            bass.turn(true)
-        } else {
-            permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        bass.turn(on)
     }
 
     Column(
         Modifier
             .fillMaxSize()
-            .background(colors.background)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -206,10 +187,7 @@ fun NowPlayingScreen(song: Song?, onClose: () -> Unit) {
         }
 
         Spacer(Modifier.height(16.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = colors.surfaceVariant)
-        ) {
+        Glass(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -237,13 +215,20 @@ fun NowPlayingScreen(song: Song?, onClose: () -> Unit) {
                         modifier = Modifier.padding(top = 8.dp)
                     )
                 }
-                bass.error?.let {
-                    Text(
-                        it,
-                        color = colors.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
+                if (bass.enabled) {
+                    val msg = when (bass.status) {
+                        BassStatus.ANALYZING -> "Analizando los graves de esta canción… unos segundos."
+                        BassStatus.FAILED -> "No pude analizar esta canción (formato no compatible)."
+                        else -> null
+                    }
+                    if (msg != null) {
+                        Text(
+                            msg,
+                            color = if (bass.status == BassStatus.FAILED) colors.error else colors.secondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
                 }
 
                 if (bass.enabled) {
@@ -269,6 +254,17 @@ fun NowPlayingScreen(song: Song?, onClose: () -> Unit) {
                     Slider(
                         value = bass.sensitivity,
                         onValueChange = { bass.changeSensitivity(it) }
+                    )
+                    Text("Adelantar vibración: ${bass.syncMs} ms", style = MaterialTheme.typography.bodyMedium)
+                    Slider(
+                        value = bass.syncMs.toFloat(),
+                        onValueChange = { bass.changeSync(it.toInt()) },
+                        valueRange = -200f..300f
+                    )
+                    Text(
+                        "Si la vibración llega tarde al golpe, sube este valor. Si llega antes, bájalo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
                     )
                     if (!bass.hasAmplitudeControl) {
                         Text(

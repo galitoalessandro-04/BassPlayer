@@ -1,28 +1,32 @@
 package com.bassplayer.app
 
 import android.content.Context
-import android.media.audiofx.Visualizer
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
-import kotlin.math.sqrt
+
+enum class BassStatus { OFF, ANALYZING, READY, FAILED }
 
 /**
- * MODO BASS: analiza los graves (aprox. 40-150 Hz) de lo que suena y hace vibrar
- * el motor del celular en sincronía, como si fuera un subwoofer.
+ * MODO BASS: analiza cada canción por adelantado, encuentra los golpes de bajo y
+ * hace vibrar el motor en el instante exacto, adelantándose lo que tarda el motor en arrancar.
  */
-class BassEngine(context: Context, private val player: ExoPlayer) {
+class BassEngine(private val context: Context, private val player: ExoPlayer) {
 
     private val prefs = context.getSharedPreferences("bass", Context.MODE_PRIVATE)
 
@@ -43,20 +47,61 @@ class BassEngine(context: Context, private val player: ExoPlayer) {
         private set
     var sensitivity by mutableFloatStateOf(prefs.getFloat("sensitivity", 0.5f))
         private set
-    /** Nivel de grave actual (0..1), para el medidor de la pantalla. */
+
+    /** Milisegundos que la vibración se adelanta al sonido (negativo = se retrasa). */
+    var syncMs by mutableIntStateOf(prefs.getInt("syncMs", 60))
+        private set
+
+    /** Nivel de grave actual (0..1), para el medidor y la carátula. */
     var level by mutableFloatStateOf(0f)
         private set
-    var error by mutableStateOf<String?>(null)
+    var status by mutableStateOf(BassStatus.OFF)
         private set
 
-    private var visualizer: Visualizer? = null
-    private var peak = 30f
+    private val handler = Handler(Looper.getMainLooper())
+    private val executor = Executors.newSingleThreadExecutor()
+    private val cache = LinkedHashMap<String, BassMap>()
+    private val pending = HashSet<String>()
+    private val failed = HashSet<String>()
 
-    private val captureListener = object : Visualizer.OnDataCaptureListener {
-        override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}
+    @Volatile
+    private var wanted: Set<String> = emptySet()
 
-        override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
-            if (fft != null) processFft(fft, samplingRate)
+    private var map: BassMap? = null
+    private var mapId: String? = null
+    private var idx = 0
+    private var running = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            if (!enabled || !player.isPlaying) {
+                running = false
+                return
+            }
+            val m = map
+            if (m != null) {
+                val pos = player.currentPosition
+                val target = pos + syncMs
+
+                // Si hubo un salto (avanzar/retroceder), se recoloca el puntero.
+                if ((idx > 0 && m.times[idx - 1] > target + 200) ||
+                    (idx < m.times.size && m.times[idx] < target - 1000)
+                ) {
+                    idx = firstAfter(m.times, target)
+                }
+
+                while (idx < m.times.size && m.times[idx] <= target) {
+                    val late = target - m.times[idx]
+                    if (late <= 80) fire(m.strengths[idx])
+                    idx++
+                }
+
+                val frame = (pos / BassMap.FRAME_MS).toInt()
+                val e = if (frame >= 0 && frame < m.env.size) m.env[frame] else 0f
+                level = max(e, level * 0.9f)
+            }
+            handler.postDelayed(this, 8)
         }
     }
 
@@ -66,17 +111,39 @@ class BassEngine(context: Context, private val player: ExoPlayer) {
                 refresh()
             }
 
-            override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                stopVisualizer()
-                refresh()
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (enabled) {
+                    loadFor(mediaItem)
+                    prefetchNext()
+                    reposition()
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                reposition()
             }
         })
+        if (enabled) {
+            loadFor(player.currentMediaItem)
+            prefetchNext()
+        }
     }
 
     fun turn(value: Boolean) {
         enabled = value
-        if (value) error = null
         prefs.edit().putBoolean("enabled", value).apply()
+        if (value) {
+            loadFor(player.currentMediaItem)
+            prefetchNext()
+        } else {
+            map = null
+            wanted = emptySet()
+            status = BassStatus.OFF
+        }
         refresh()
     }
 
@@ -90,92 +157,156 @@ class BassEngine(context: Context, private val player: ExoPlayer) {
         prefs.edit().putFloat("sensitivity", value).apply()
     }
 
-    fun reportError(message: String) {
-        error = message
-        enabled = false
-        prefs.edit().putBoolean("enabled", false).apply()
-        stopVisualizer()
+    fun changeSync(value: Int) {
+        syncMs = value
+        prefs.edit().putInt("syncMs", value).apply()
+        reposition()
     }
 
     /** Pulso de prueba para sentir el motor sin necesidad de música. */
     fun testPulse() {
-        if (!hasMotor) return
-        val amp = (255 * intensity).toInt().coerceIn(1, 255)
-        if (hasAmplitudeControl) {
-            vibrator.vibrate(VibrationEffect.createOneShot(350, amp))
-        } else {
-            vibrator.vibrate(VibrationEffect.createOneShot(350, VibrationEffect.DEFAULT_AMPLITUDE))
-        }
+        pulse(1f)
     }
 
     private fun refresh() {
-        if (enabled && player.isPlaying) startVisualizer() else stopVisualizer()
-    }
-
-    private fun startVisualizer() {
-        if (visualizer != null) return
-        val sessionId = player.audioSessionId
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
-        try {
-            val viz = Visualizer(sessionId)
-            viz.setEnabled(false)
-            viz.setCaptureSize(Visualizer.getCaptureSizeRange()[1])
-            viz.setDataCaptureListener(captureListener, Visualizer.getMaxCaptureRate(), false, true)
-            viz.setEnabled(true)
-            visualizer = viz
-            error = null
-        } catch (e: Exception) {
-            reportError("No se pudo analizar el audio. Revisa que el permiso de micrófono esté permitido (la app no graba: solo lee el audio que ella misma reproduce).")
-        }
-    }
-
-    private fun stopVisualizer() {
-        visualizer?.let {
+        handler.removeCallbacks(tick)
+        if (enabled && player.isPlaying) {
+            running = true
+            reposition()
+            handler.post(tick)
+        } else {
+            running = false
+            level = 0f
             try {
-                it.setEnabled(false)
-                it.release()
+                vibrator.cancel()
             } catch (e: Exception) {
                 // nada que hacer
             }
         }
-        visualizer = null
-        vibrator.cancel()
-        level = 0f
     }
 
-    private fun processFft(fft: ByteArray, samplingRateMilliHz: Int) {
-        val n = fft.size
-        val binHz = samplingRateMilliHz / 1000f / n
-        if (binHz <= 0f) return
-        val maxBin = min(n / 2 - 1, max(1, (150f / binHz).toInt()))
+    private fun reposition() {
+        val m = map ?: return
+        idx = firstAfter(m.times, player.currentPosition + syncMs)
+    }
 
-        var energy = 0f
-        for (k in 1..maxBin) {
-            val re = fft[2 * k].toInt()
-            val im = fft[2 * k + 1].toInt()
-            energy += sqrt((re * re + im * im).toFloat())
+    private fun firstAfter(times: IntArray, target: Long): Int {
+        var lo = 0
+        var hi = times.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (times[mid] <= target) lo = mid + 1 else hi = mid
         }
-
-        // Control automático de ganancia: compara contra el pico reciente.
-        peak = max(max(energy, peak * 0.985f), 25f)
-        val norm = energy / peak
-        val gate = 0.85f - 0.7f * sensitivity
-        val x = ((norm - gate) / (1f - gate)).coerceIn(0f, 1f)
-        level = x
-        vibrate(x)
+        return lo
     }
 
-    private fun vibrate(x: Float) {
-        if (x < 0.03f) {
-            vibrator.cancel()
+    private fun loadFor(item: MediaItem?) {
+        if (item == null) {
+            map = null
+            mapId = null
+            status = BassStatus.OFF
             return
         }
-        val strength = x.pow(0.8f) * intensity
-        if (hasAmplitudeControl) {
-            val amp = (strength * 255f).toInt().coerceIn(1, 255)
-            vibrator.vibrate(VibrationEffect.createOneShot(70, amp))
-        } else if (strength > 0.3f) {
-            vibrator.vibrate(VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE))
+        val id = item.mediaId
+        mapId = id
+        wanted = setOf(id)
+        val cached = cache[id]
+        when {
+            cached != null -> {
+                map = cached
+                status = BassStatus.READY
+                reposition()
+            }
+            failed.contains(id) -> {
+                map = null
+                status = BassStatus.FAILED
+            }
+            else -> {
+                map = null
+                status = BassStatus.ANALYZING
+                startAnalysis(item)
+            }
+        }
+    }
+
+    private fun prefetchNext() {
+        val next = player.nextMediaItemIndex
+        if (next == C.INDEX_UNSET) return
+        val item = player.getMediaItemAt(next)
+        wanted = wanted + item.mediaId
+        if (!cache.containsKey(item.mediaId) && !failed.contains(item.mediaId)) {
+            startAnalysis(item)
+        }
+    }
+
+    private fun startAnalysis(item: MediaItem) {
+        val id = item.mediaId
+        val uri = item.localConfiguration?.uri
+        if (uri == null) {
+            failed.add(id)
+            if (mapId == id) status = BassStatus.FAILED
+            return
+        }
+        if (!pending.add(id)) return
+
+        executor.execute {
+            var cancelled = false
+            val result: BassMap? = try {
+                BassAnalyzer.analyze(context, uri) { wanted.contains(id) }
+            } catch (e: CancellationException) {
+                cancelled = true
+                null
+            } catch (e: Throwable) {
+                null
+            }
+            val wasCancelled = cancelled
+            handler.post {
+                pending.remove(id)
+                if (!wasCancelled) {
+                    if (result != null) {
+                        cache[id] = result
+                        if (cache.size > 12) cache.remove(cache.keys.first())
+                    } else {
+                        failed.add(id)
+                    }
+                    if (mapId == id) {
+                        if (result != null) {
+                            map = result
+                            status = BassStatus.READY
+                            reposition()
+                        } else {
+                            status = BassStatus.FAILED
+                        }
+                    }
+                } else if (mapId == id && enabled) {
+                    startAnalysis(item)
+                }
+            }
+        }
+    }
+
+    private fun fire(strength: Float) {
+        val gate = 0.65f - 0.6f * sensitivity
+        if (strength < gate) return
+        val rel = ((strength - gate) / (1f - gate)).coerceIn(0f, 1f)
+        level = max(level, 0.5f + 0.5f * rel)
+        pulse(0.4f + 0.6f * rel)
+    }
+
+    private fun pulse(power: Float) {
+        if (!hasMotor) return
+        val duration = (40 + 50 * power).toLong()
+        val amp = (power * intensity * 255f).toInt().coerceIn(1, 255)
+        try {
+            if (hasAmplitudeControl) {
+                vibrator.vibrate(VibrationEffect.createOneShot(duration, amp))
+            } else {
+                vibrator.vibrate(
+                    VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE)
+                )
+            }
+        } catch (e: Exception) {
+            // nada que hacer
         }
     }
 }

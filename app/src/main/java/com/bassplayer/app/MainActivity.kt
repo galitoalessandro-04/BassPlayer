@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -153,13 +154,19 @@ fun MainScreen() {
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         bottomBar = {
             if (current != null) MiniPlayer(current, ui) { showNow = true }
         }
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            TabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.surface) {
+            Text(
+                "Bass Player",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)
+            )
+            TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
                 listOf("Canciones", "Favoritos", "Listas").forEachIndexed { i, label ->
                     Tab(selected = tab == i, onClick = { tab = i; openPlaylist = null }, text = { Text(label) })
                 }

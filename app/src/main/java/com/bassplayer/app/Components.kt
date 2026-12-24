@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -95,6 +98,24 @@ fun Artwork(song: Song?, modifier: Modifier = Modifier, px: Int = 256, corner: D
     }
 }
 
+/** Tarjeta de "cristal esmerilado" estilo iPhone: blanca translúcida con borde suave. */
+@Composable
+fun Glass(modifier: Modifier = Modifier, corner: Dp = 24.dp, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(corner)
+    Box(
+        modifier
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.80f), Color.White.copy(alpha = 0.50f))
+                )
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.95f), shape)
+    ) {
+        content()
+    }
+}
+
 data class RowAction(val label: String, val run: () -> Unit)
 
 @Composable
@@ -146,10 +167,15 @@ fun SongRow(song: Song, isCurrent: Boolean, actions: List<RowAction>, onClick: (
 
 @Composable
 fun MiniPlayer(song: Song, ui: PlayerUi, onOpen: () -> Unit) {
+    Glass(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        corner = 22.dp
+    ) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable(onClick = onOpen)
     ) {
         LinearProgressIndicator(
@@ -188,5 +214,6 @@ fun MiniPlayer(song: Song, ui: PlayerUi, onOpen: () -> Unit) {
                 Icon(Icons.Filled.SkipNext, contentDescription = "Siguiente")
             }
         }
+    }
     }
 }
