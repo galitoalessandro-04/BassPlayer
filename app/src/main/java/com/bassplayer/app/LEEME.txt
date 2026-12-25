@@ -1,0 +1,10 @@
+BASS PLAYER - pasos para obtener el APK
+
+1. Entra a github.com e inicia sesion.
+2. Crea un repositorio nuevo (boton "+" > New repository), nombre: BassPlayer, tipo Public o Private.
+3. En la pagina del repositorio vacio pulsa "uploading an existing file".
+4. Descomprime este ZIP y arrastra TODO su contenido (incluida la carpeta oculta .github) a GitHub.
+5. Pulsa "Commit changes".
+6. Entra a la pestana "Actions": veras "Compilar APK" ejecutandose (tarda 5-10 min).
+7. Al terminar (check verde), abre esa ejecucion y baja a "Artifacts": descarga BassPlayer-APK.
+8. Pasa el APK al celular, abrelo e instala (permite "instalar apps desconocidas").
